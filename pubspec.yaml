@@ -44,6 +44,9 @@ dependencies:
   timezone: ^0.11.1
   flutter_device_compass: ^2.2.0
   shared_preferences: ^2.5.5
+  vibration: ^3.1.8
+  path_provider: ^2.1.5
+  url_launcher: ^6.3.3
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -54,6 +57,8 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+  flutter_native_splash: ^2.4.8
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -68,6 +73,7 @@ flutter:
 
 # Add this section right here:
   assets:
+    - assets/images/app_logo.png
     - assets/audio/
     - assets/data/
     - assets/data/duas/
@@ -102,3 +108,17 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/images/app_logo.png"
+  adaptive_icon_background: "#141718"
+  adaptive_icon_foreground: "assets/images/app_logo.png"
+
+flutter_native_splash:
+  color: "#141718"
+  image: "assets/images/app_logo.png"
+  android_12:
+    image: "assets/images/app_logo.png"
+    color: "#141718"

@@ -148,24 +148,41 @@ class PrayerService {
       }
     }
 
+    final prefs = await SharedPreferences.getInstance();
     final dateNow = DateTime.now();
-    final url =
-        'https://api.aladhan.com/v1/calendar/${dateNow.year}/${dateNow.month}'
-        '?latitude=$lat&longitude=$lng&method=2';
+    final cacheKey =
+        'prayer_cal_${dateNow.year}_${dateNow.month}_${lat.toStringAsFixed(3)}_${lng.toStringAsFixed(3)}_m2';
+    String? rawBody = prefs.getString(cacheKey);
 
-    final response = await http.get(Uri.parse(url));
-
-    if (response.statusCode == 200) {
-      final decodedData = json.decode(response.body);
-      final monthData = decodedData['data'] as List<dynamic>;
-
-      return {
-        'prayerData': monthData[dateNow.day - 1],
-        'monthData': monthData,
-        'cityName': displayName,
-      };
-    } else {
-      throw Exception('Failed to connect to prayer times server');
+    if (rawBody == null || rawBody.isEmpty) {
+      final url =
+          'https://api.aladhan.com/v1/calendar/${dateNow.year}/${dateNow.month}'
+          '?latitude=$lat&longitude=$lng&method=2';
+      try {
+        final response = await http
+            .get(Uri.parse(url))
+            .timeout(const Duration(seconds: 12));
+        if (response.statusCode == 200) {
+          rawBody = response.body;
+          await prefs.setString(cacheKey, rawBody);
+        } else {
+          throw Exception('Failed to connect to prayer times server');
+        }
+      } catch (_) {
+        throw Exception(
+          'Offline mode: Connect to the internet once to download prayer times for this month.',
+        );
+      }
     }
+
+    final decodedData = json.decode(rawBody) as Map<String, dynamic>;
+    final monthData = decodedData['data'] as List<dynamic>;
+    final dayIndex = (dateNow.day - 1).clamp(0, monthData.length - 1);
+
+    return {
+      'prayerData': monthData[dayIndex],
+      'monthData': monthData,
+      'cityName': displayName,
+    };
   }
 }

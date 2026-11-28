@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/notification_service.dart';
@@ -26,7 +27,8 @@ class DashboardScreen extends StatefulWidget {
   State<DashboardScreen> createState() => _DashboardScreenState();
 }
 
-class _DashboardScreenState extends State<DashboardScreen> {
+class _DashboardScreenState extends State<DashboardScreen>
+    with WidgetsBindingObserver {
   final PrayerService _prayerService = PrayerService();
 
   Map<String, dynamic>? _prayerData;
@@ -35,23 +37,44 @@ class _DashboardScreenState extends State<DashboardScreen> {
   bool _isLoading = true;
   String _errorMessage = "";
   int _currentIndex = 0;
+  String _loadedDateKey = "";
 
   String _nextPrayerName = "Loading...";
   String _nextPrayerTimeFormatted = "--:--";
   String _countdownDisplay = "-00:00:00";
   Timer? _countdownTimer;
 
+  String _todayKey() {
+    final now = DateTime.now();
+    return '${now.year}-${now.month}-${now.day}';
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _fetchData();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
     super.dispose();
   }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    if (!kIsWeb) {
+      NotificationService.checkRecentlyTriggeredAlarm();
+    }
+    if (_loadedDateKey != _todayKey()) {
+      _fetchData();
+    } else if (!kIsWeb) {
+      NotificationService.rescheduleFromCache();
+    }
+  } 
 
   Future<void> _fetchData() async {
     try {
@@ -61,6 +84,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _prayerData = result['prayerData'];
         _monthData = result['monthData'];
         _cityName = result['cityName'];
+        _loadedDateKey = _todayKey();
         _isLoading = false;
       });
 
@@ -286,7 +310,7 @@ class HomeTab extends StatefulWidget {
   State<HomeTab> createState() => _HomeTabState();
 }
 
-class _HomeTabState extends State<HomeTab> {
+class _HomeTabState extends State<HomeTab> with WidgetsBindingObserver {
   String _lastPlayedSurah = "Al-Fatihah";
   String _lastPlayedVerse = "1:1";
   int _streakCount = 1;
@@ -299,12 +323,121 @@ class _HomeTabState extends State<HomeTab> {
     'Isha': true,
   };
 
+  static const List<Map<String, String>> _dailyReflections = [
+    {
+      'type': 'DAILY VERSE',
+      'arabic': 'فَإِنَّ مَعَ الْعُسْرِ يُسْرًا',
+      'text': 'So verily, with the hardship, there is relief.',
+      'ref': 'Surah Ash-Sharh (94:5)',
+    },
+    {
+      'type': 'DAILY HADITH',
+      'arabic': 'خَيْرُكُمْ مَنْ تَعَلَّمَ الْقُرْآنَ وَعَلَّمَهُ',
+      'text': 'The best among you are those who learn the Quran and teach it.',
+      'ref': 'Sahih al-Bukhari 5027',
+    },
+    {
+      'type': 'DAILY VERSE',
+      'arabic': 'فَاذْكُرُونِي أَذْكُرْكُمْ وَاشْكُرُوا لِي وَلَا تَكْفُرُونِ',
+      'text': 'So remember Me; I will remember you. And be grateful to Me and do not deny Me.',
+      'ref': 'Surah Al-Baqarah (2:152)',
+    },
+    {
+      'type': 'DAILY VERSE',
+      'arabic': 'وَهُوَ مَعَكُمْ أَيْنَ مَا كُنتُمْ',
+      'text': 'And He is with you wherever you are.',
+      'ref': 'Surah Al-Hadid (57:4)',
+    },
+    {
+      'type': 'DAILY HADITH',
+      'arabic': 'الطُّهُورُ شَطْرُ الْإِيمَانِ',
+      'text': 'Cleanliness is half of faith.',
+      'ref': 'Sahih Muslim 223',
+    },
+    {
+      'type': 'DAILY VERSE',
+      'arabic': 'لَا يُكَلِّفُ اللَّهُ نَفْسًا إِلَّا وُسْعَهَا',
+      'text': 'Allah does not burden a soul beyond that it can bear.',
+      'ref': 'Surah Al-Baqarah (2:286)',
+    },
+    {
+      'type': 'DAILY VERSE',
+      'arabic': 'وَقُل رَّبِّ زِدْنِي عِلْمًا',
+      'text': 'And say, "My Lord, increase me in knowledge."',
+      'ref': 'Surah Taha (20:114)',
+    },
+    {
+      'type': 'DAILY HADITH',
+      'arabic': 'الدُّعَاءُ هُوَ الْعِبَادَةُ',
+      'text': 'Supplication (Du\'a) is the essence of worship.',
+      'ref': 'Jami` at-Tirmidhi 3372',
+    },
+    {
+      'type': 'DAILY VERSE',
+      'arabic': 'إِنَّ اللَّهَ مَعَ الصَّابِرِينَ',
+      'text': 'Indeed, Allah is with the patient.',
+      'ref': 'Surah Al-Baqarah (2:153)',
+    },
+    {
+      'type': 'DAILY VERSE',
+      'arabic': 'أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ',
+      'text': 'Unquestionably, by the remembrance of Allah hearts are assured.',
+      'ref': 'Surah Ar-Ra\'d (13:28)',
+    },
+    {
+      'type': 'DAILY HADITH',
+      'arabic': 'تَبَسُّمُكَ فِي وَجْهِ أَخِيكَ لَكَ صَدَقَةٌ',
+      'text': 'Your smiling in the face of your brother is charity.',
+      'ref': 'Jami` at-Tirmidhi 1956',
+    },
+    {
+      'type': 'DAILY VERSE',
+      'arabic': 'وَمَن يَتَوَكَّلْ عَلَى اللَّهِ فَهُوَ حَسْبُهُ',
+      'text': 'And whoever relies upon Allah – then He is sufficient for him.',
+      'ref': 'Surah At-Talaq (65:3)',
+    },
+    {
+      'type': 'DAILY VERSE',
+      'arabic': 'رَبَّنَا آتِنَا فِي الدُّنْيَا حَسَنَةً وَفِي الْآخِرَةِ حَسَنَةً وَقِنَا عَذَابَ النَّارِ',
+      'text': 'Our Lord, give us in this world that which is good and in the Hereafter that which is good and protect us from the punishment of the Fire.',
+      'ref': 'Surah Al-Baqarah (2:201)',
+    },
+    {
+      'type': 'DAILY HADITH',
+      'arabic': 'مَنْ صَلَّى الْبَرْدَيْنِ دَخَلَ الْجَنَّةَ',
+      'text': 'Whoever prays the two cool prayers (Fajr and Asr) will enter Paradise.',
+      'ref': 'Sahih al-Bukhari 574',
+    },
+  ];
+
+  Map<String, String> get _todayReflection {
+    final dayOfYear = DateTime.now()
+        .difference(DateTime(DateTime.now().year, 1, 1))
+        .inDays;
+    return _dailyReflections[dayOfYear % _dailyReflections.length];
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadLastPlayed();
     _updateDailyStreak();
     _loadReminderSettings();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _updateDailyStreak();
+      _loadLastPlayed();
+    }
   }
 
   String _dateKey(DateTime dt) {
@@ -746,7 +879,130 @@ class _HomeTabState extends State<HomeTab> {
               ),
             ),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 16),
+          Builder(
+            builder: (context) {
+              final reflection = _todayReflection;
+              return Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1F2325),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: const Color(0xFF00B060).withValues(alpha: 0.25),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.auto_awesome,
+                              color: Color(0xFF00B060),
+                              size: 16,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              reflection['type']!,
+                              style: const TextStyle(
+                                color: Color(0xFF00B060),
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 1.0,
+                              ),
+                            ),
+                          ],
+                        ),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () async {
+                            final shareText =
+                                '${reflection['arabic']}\n\n"${reflection['text']}"\n— ${reflection['ref']}\n\nShared via MyDeen';
+                            await Clipboard.setData(
+                              ClipboardData(text: shareText),
+                            );
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                backgroundColor: Color(0xFF00B060),
+                                content: Text(
+                                  'Copied to clipboard for sharing!',
+                                  style: TextStyle(color: Colors.white),
+                                ),
+                                duration: Duration(seconds: 2),
+                              ),
+                            );
+                          },
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.copy_rounded,
+                                  color: Colors.white60,
+                                  size: 15,
+                                ),
+                                SizedBox(width: 4),
+                                Text(
+                                  'Copy',
+                                  style: TextStyle(
+                                    color: Colors.white60,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        reflection['arabic']!,
+                        textAlign: TextAlign.right,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 21,
+                          fontFamily: 'Amiri',
+                          height: 1.6,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '"${reflection['text']}"',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      reflection['ref']!,
+                      style: const TextStyle(
+                        color: Color(0xFF00B060),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 20),
           const Text(
             "Features",
             style: TextStyle(
@@ -760,9 +1016,11 @@ class _HomeTabState extends State<HomeTab> {
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             crossAxisCount: 3,
-            mainAxisSpacing: 16,
-            crossAxisSpacing: 10,
-            childAspectRatio: 0.85,
+            crossAxisSpacing: 8, // Shrunk from 12-16 down to 8
+            mainAxisSpacing: 8, // Shrunk from 12-16 down to 8
+            childAspectRatio: 1.18,
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+            // Icon size: 24 (instead of 28-32), SizedBox(height: 6), Text fontSize: 12
             children: [
               _buildFeatureItem(
                 icon: Icons.book,
@@ -867,19 +1125,22 @@ class _HomeTabState extends State<HomeTab> {
     return GestureDetector(
       onTap: onTap,
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: const Color(0xFF1F2325),
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(14),
             ),
-            child: Icon(icon, color: color, size: 28),
+            child: Icon(icon, color: color, size: 22),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 5),
           Text(
             label,
-            style: const TextStyle(color: Colors.white70, fontSize: 12),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: Colors.white70, fontSize: 11),
             textAlign: TextAlign.center,
           ),
         ],

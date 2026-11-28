@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vibration/vibration.dart';
 
 import '../models/azkar_item.dart';
 import '../services/global_audio_service.dart';
@@ -30,6 +30,7 @@ class _AzkarReadingScreenState extends State<AzkarReadingScreen> {
   Map<int, int> _counters = {};
   bool _isLoading = true;
   bool _isProgrammaticPageChange = false;
+  bool _vibrateEnabled = true;
 
   String get _today => DateTime.now().toString().substring(0, 10);
   String get _dateKey => '${widget.categoryTitle}_date';
@@ -108,6 +109,7 @@ class _AzkarReadingScreenState extends State<AzkarReadingScreen> {
 
   Future<void> _initMemory() async {
     final prefs = await SharedPreferences.getInstance();
+    _vibrateEnabled = prefs.getBool('haptics_enabled') ?? true;
     final savedDate = prefs.getString(_dateKey);
 
     if (savedDate == _today) {
@@ -132,6 +134,27 @@ class _AzkarReadingScreenState extends State<AzkarReadingScreen> {
     });
   }
 
+  Future<void> _triggerTapVibration(int durationMs) async {
+    try {
+      await Vibration.vibrate(duration: durationMs, amplitude: 255);
+    } catch (e) {
+      debugPrint('Vibration error: $e');
+    }
+  }
+
+  Future<void> _toggleVibrate() async {
+    final nextValue = !_vibrateEnabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('haptics_enabled', nextValue);
+    if (!mounted) return;
+    setState(() {
+      _vibrateEnabled = nextValue;
+    });
+    if (nextValue) {
+      _triggerTapVibration(55);
+    }
+  }
+
   Future<void> _saveProgress() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_indexKey, _currentIndex);
@@ -141,16 +164,30 @@ class _AzkarReadingScreenState extends State<AzkarReadingScreen> {
     await prefs.setString(_countersKey, encodedCounters);
   }
 
+  void _resetCurrentCounter() {
+    if (!mounted) return;
+    if (_vibrateEnabled) {
+      _triggerTapVibration(60);
+    }
+    setState(() {
+      _counters[_currentIndex] = 0;
+    });
+    _saveProgress();
+  }
+
   void _incrementCounter(int target) {
     if (!mounted) return;
     final current = _counters[_currentIndex] ?? 0;
-    if (current >= target) return;
+    if (current >= target) {
+      if (_vibrateEnabled) {
+        _triggerTapVibration(35);
+      }
+      return;
+    }
 
     final isFinishing = current + 1 == target;
-    if (isFinishing) {
-      HapticFeedback.heavyImpact();
-    } else {
-      HapticFeedback.mediumImpact();
+    if (_vibrateEnabled) {
+      _triggerTapVibration(isFinishing ? 95 : 45);
     }
 
     setState(() {
@@ -253,16 +290,86 @@ class _AzkarReadingScreenState extends State<AzkarReadingScreen> {
             ),
           ],
         ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: InkWell(
+              onTap: _toggleVibrate,
+              borderRadius: BorderRadius.circular(20),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: _vibrateEnabled
+                      ? const Color(0xFF00B060).withValues(alpha: 0.16)
+                      : Colors.white.withValues(alpha: 0.06),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: _vibrateEnabled
+                        ? const Color(0xFF00B060).withValues(alpha: 0.45)
+                        : Colors.white12,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _vibrateEnabled
+                          ? Icons.vibration
+                          : Icons.mobile_off_outlined,
+                      size: 16,
+                      color: _vibrateEnabled
+                          ? const Color(0xFF00B060)
+                          : Colors.white54,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      _vibrateEnabled ? 'Vibrate On' : 'Vibrate Off',
+                      style: TextStyle(
+                        color: _vibrateEnabled
+                            ? const Color(0xFF00B060)
+                            : Colors.white54,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
       body: Stack(
         children: [
           Positioned.fill(
-            child: Opacity(
-              opacity: 0.05,
-              child: const Icon(
-                Icons.wifi_protected_setup,
-                size: 300,
-                color: Colors.white,
+            child: IgnorePointer(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'اللَّهُ',
+                      style: TextStyle(
+                        fontFamily: 'Amiri',
+                        fontSize: 170,
+                        height: 1.1,
+                        color: const Color(0xFF00B060).withValues(alpha: 0.07),
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(
+                      'جَلَّ جَلَالُهُ',
+                      style: TextStyle(
+                        fontFamily: 'Amiri',
+                        fontSize: 28,
+                        color: Colors.white.withValues(alpha: 0.06),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -387,6 +494,7 @@ class _AzkarReadingScreenState extends State<AzkarReadingScreen> {
               ),
               GestureDetector(
                 onTap: () => _incrementCounter(currentAzkar.targetCount),
+                onLongPress: _resetCurrentCounter,
                 child: Container(
                   width: 70,
                   height: 70,
