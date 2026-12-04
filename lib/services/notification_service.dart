@@ -1,4 +1,4 @@
-import 'dart:async' show Timer;
+import 'dart:async' show Timer, unawaited;
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -12,9 +12,15 @@ import '../screens/adhan_alarm_screen.dart';
 import 'daily_verse_service.dart';
 
 @pragma('vm:entry-point')
-void onBackgroundNotificationResponse(NotificationResponse response) {
+Future<void> onBackgroundNotificationResponse(
+  NotificationResponse response,
+) async {
   if (response.actionId == 'dismiss_adhan' && response.id != null) {
-    FlutterLocalNotificationsPlugin().cancel(id: response.id!);
+    final plugin = FlutterLocalNotificationsPlugin();
+    await plugin.cancel(id: response.id!);
+    await plugin.cancel(id: 5000 + response.id!);
+    await NotificationService.clearDismissedAlarmFromRegistry(response.id!);
+    NotificationService.dismissedAlarmIdNotifier.value = response.id!;
   }
 }
 
@@ -32,6 +38,8 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
 
   static GlobalKey<NavigatorState>? navigatorKey;
+  static final ValueNotifier<int?> dismissedAlarmIdNotifier =
+      ValueNotifier<int?>(null);
   static bool _isAlarmScreenOpen = false;
   static bool _isScheduling = false;
   static bool _observerAttached = false;
@@ -39,15 +47,58 @@ class NotificationService {
   static List<dynamic>? _queuedMonthData;
   static const String _cachedMonthKey = 'cached_adhan_month_data';
   static const String _scheduledRegistryKey = 'scheduled_adhan_registry_v1';
+  static const Duration _adhanAutoDismissDuration = Duration(seconds: 90);
+  static const Duration _missedPrayerGrace = Duration(seconds: 90);
+
+  static int _missedNotificationId(int alarmId) => 5000 + alarmId;
+
+  static NotificationDetails _buildMissedPrayerNotificationDetails() {
+    return NotificationDetails(
+      android: AndroidNotificationDetails(
+        'missed_prayer_channel_v1',
+        'Missed Prayer Alerts',
+        channelDescription:
+            'Swipeable reminders when an Adhan prayer alarm is missed',
+        icon: '@drawable/ic_notification',
+        largeIcon: const DrawableResourceAndroidBitmap('@mipmap/ic_launcher'),
+        color: const Color(0xFF00B060),
+        importance: Importance.defaultImportance,
+        priority: Priority.defaultPriority,
+        visibility: NotificationVisibility.public,
+        playSound: false,
+        enableVibration: true,
+        ongoing: false,
+        autoCancel: true,
+      ),
+    );
+  }
+
+  static Future<void> showMissedPrayerNotification({
+    required String prayerName,
+    required String prayerTime,
+    required int alarmId,
+  }) async {
+    await _notificationsPlugin.show(
+      id: _missedNotificationId(alarmId),
+      title: 'Missed Prayer • $prayerName',
+      body:
+          'You missed $prayerName Adhan ($prayerTime). Swipe to clear when noted.',
+      notificationDetails: _buildMissedPrayerNotificationDetails(),
+      payload: 'missed_prayer|$prayerName|$prayerTime',
+    );
+  }
 
   static NotificationDetails _buildAdhanNotificationDetails({
     required bool isFullScreen,
   }) {
     return NotificationDetails(
       android: AndroidNotificationDetails(
-        'adhan_alarm_channel_v4',
+        'adhan_alarm_channel_v5',
         'Adhan Prayer Alarms',
         channelDescription: 'Full-volume Adhan call to prayer alarms',
+        icon: '@drawable/ic_notification',
+        largeIcon: const DrawableResourceAndroidBitmap('@mipmap/ic_launcher'),
+        color: const Color(0xFF00B060),
         importance: Importance.max,
         priority: Priority.max,
         category: AndroidNotificationCategory.alarm,
@@ -56,23 +107,43 @@ class NotificationService {
         sound: const RawResourceAndroidNotificationSound('adhan'),
         audioAttributesUsage: AudioAttributesUsage.alarm,
         fullScreenIntent: isFullScreen,
-        ongoing: true,
-        autoCancel: false,
+        ongoing: false,
+        autoCancel: true,
+        timeoutAfter: _adhanAutoDismissDuration.inMilliseconds,
         enableVibration: true,
         actions: const <AndroidNotificationAction>[
           AndroidNotificationAction(
             'dismiss_adhan',
             'Stop Adhan & Dismiss',
             cancelNotification: true,
-            showsUserInterface: true,
+            showsUserInterface: false,
           ),
         ],
       ),
     );
   }
 
-  static Future<void> stopAdhan(int alarmId) async {
+  static Future<void> silenceBannerOnly(int alarmId) async {
     await _notificationsPlugin.cancel(id: alarmId);
+  }
+
+  static Future<void> onAlarmMissedAndCollapsed({
+    required String prayerName,
+    required String prayerTime,
+    int? alarmId,
+  }) async {
+    if (alarmId != null) {
+      await _notificationsPlugin.cancel(id: alarmId);
+      await clearDismissedAlarmFromRegistry(alarmId);
+    }
+    await showMissedPrayerNotification(
+      prayerName: prayerName,
+      prayerTime: prayerTime,
+      alarmId: alarmId ?? 9999,
+    );
+  }
+
+  static Future<void> clearDismissedAlarmFromRegistry(int alarmId) async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_scheduledRegistryKey);
     if (raw != null && raw.isNotEmpty) {
@@ -83,6 +154,13 @@ class NotificationService {
         }
       } catch (_) {}
     }
+  }
+
+  static Future<void> stopAdhan(int alarmId) async {
+    dismissedAlarmIdNotifier.value = alarmId;
+    await _notificationsPlugin.cancel(id: alarmId);
+    await _notificationsPlugin.cancel(id: _missedNotificationId(alarmId));
+    await clearDismissedAlarmFromRegistry(alarmId);
   }
 
   static Future<void> _recordScheduledAlarm({
@@ -129,6 +207,8 @@ class NotificationService {
       String? matchedKey;
       Map<String, dynamic>? matchedData;
 
+      final overdueKeys = <String>[];
+
       for (final entry in map.entries) {
         final item = Map<String, dynamic>.from(entry.value as Map);
         final epochMs = item['epochMs'] as int? ?? 0;
@@ -137,7 +217,26 @@ class NotificationService {
           matchedKey = entry.key;
           matchedData = item;
           break;
+        } else if (diffMs > _missedPrayerGrace.inMilliseconds &&
+            diffMs <= const Duration(hours: 12).inMilliseconds) {
+          overdueKeys.add(entry.key);
         }
+      }
+
+      if (overdueKeys.isNotEmpty) {
+        for (final key in overdueKeys) {
+          final item = Map<String, dynamic>.from(map[key] as Map);
+          map.remove(key);
+          final alarmId = int.tryParse(key);
+          if (alarmId != null) {
+            await showMissedPrayerNotification(
+              prayerName: item['prayerName']?.toString() ?? 'Prayer',
+              prayerTime: item['prayerTime']?.toString() ?? '',
+              alarmId: alarmId,
+            );
+          }
+        }
+        await prefs.setString(_scheduledRegistryKey, jsonEncode(map));
       }
 
       if (matchedKey != null && matchedData != null) {
@@ -181,7 +280,7 @@ class NotificationService {
     _applyTimezone();
 
     const AndroidInitializationSettings androidSettings =
-        AndroidInitializationSettings('@mipmap/ic_launcher');
+        AndroidInitializationSettings('@drawable/ic_notification');
     const InitializationSettings initSettings = InitializationSettings(
       android: androidSettings,
     );
@@ -191,6 +290,33 @@ class NotificationService {
       onDidReceiveNotificationResponse: _handleNotificationResponse,
       onDidReceiveBackgroundNotificationResponse:
           onBackgroundNotificationResponse,
+    );
+
+    final androidImpl = _notificationsPlugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    await androidImpl?.createNotificationChannel(
+      const AndroidNotificationChannel(
+        'adhan_alarm_channel_v5',
+        'Adhan Prayer Alarms',
+        description: 'Full-volume Adhan call to prayer alarms',
+        importance: Importance.max,
+        playSound: true,
+        sound: RawResourceAndroidNotificationSound('adhan'),
+        audioAttributesUsage: AudioAttributesUsage.alarm,
+        enableVibration: true,
+      ),
+    );
+    await androidImpl?.createNotificationChannel(
+      const AndroidNotificationChannel(
+        'missed_prayer_channel_v1',
+        'Missed Prayer Alerts',
+        description: 'Swipeable reminders when an Adhan prayer alarm is missed',
+        importance: Importance.defaultImportance,
+        playSound: false,
+        enableVibration: true,
+      ),
     );
 
     if (!_observerAttached) {
@@ -210,14 +336,10 @@ class NotificationService {
       }
     }
 
-    await checkRecentlyTriggeredAlarm();
+    unawaited(checkRecentlyTriggeredAlarm());
 
-    // Re-arm cached prayer alarms and Daily Verse on app launch even if GPS is off
-    await rescheduleFromCache();
-    final prefs = await SharedPreferences.getInstance();
-    if (prefs.getString(_cachedMonthKey) == null) {
-      await scheduleDailyVerseNotifications(const <dynamic>[]);
-    }
+    // Re-arm cached prayer alarms and Daily Verse in background without delaying app launch
+    unawaited(_warmUpScheduledNotifications());
   }
 
   static void _handleNotificationResponse(NotificationResponse response) {
@@ -228,7 +350,7 @@ class NotificationService {
 
     if (response.actionId == 'dismiss_adhan') {
       if (notificationId != null) {
-        _notificationsPlugin.cancel(id: notificationId);
+        stopAdhan(notificationId);
       }
       return;
     }
@@ -248,6 +370,9 @@ class NotificationService {
     required String prayerTime,
     int? alarmId,
   }) {
+    if (alarmId != null) {
+      _notificationsPlugin.cancel(id: _missedNotificationId(alarmId));
+    }
     if (_isAlarmScreenOpen) return;
     _isAlarmScreenOpen = true;
 
@@ -293,16 +418,27 @@ class NotificationService {
     await androidImplementation.requestFullScreenIntentPermission();
   }
 
+  static Future<void> _warmUpScheduledNotifications() async {
+    await rescheduleFromCache();
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getString(_cachedMonthKey) == null) {
+      await scheduleDailyVerseNotifications(const <dynamic>[]);
+    }
+  }
+
   // SCHEDULES THE NEXT 7 DAYS OF ALARMS FOR A PRAYER USING NATIVE ALARM ENGINE
   static Future<void> scheduleMonthlyPrayerAlarms(
     int baseId,
     String prayerName,
-    List<dynamic> monthData,
-  ) async {
+    List<dynamic> monthData, {
+    bool clearExisting = true,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     final isPrayerEnabled = prefs.getBool('reminder_$prayerName') ?? true;
 
-    await cancelMonthlyAlarms(baseId);
+    if (!isPrayerEnabled || clearExisting) {
+      await cancelMonthlyAlarms(baseId);
+    }
     if (!isPrayerEnabled) return;
 
     if (monthData.isNotEmpty) {
@@ -366,6 +502,20 @@ class NotificationService {
           );
         }
 
+        try {
+          final tzMissed = tzScheduled.add(_missedPrayerGrace);
+          await _notificationsPlugin.zonedSchedule(
+            id: _missedNotificationId(uniqueId),
+            title: 'Missed Prayer • $prayerName',
+            body:
+                'You missed $prayerName Adhan ($formatted12). Swipe to clear when noted.',
+            scheduledDate: tzMissed,
+            notificationDetails: _buildMissedPrayerNotificationDetails(),
+            payload: 'missed_prayer|$prayerName|$formatted12',
+            androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+          );
+        } catch (_) {}
+
         await _recordScheduledAlarm(
           id: uniqueId,
           prayerName: prayerName,
@@ -378,7 +528,9 @@ class NotificationService {
 
   static Future<void> cancelMonthlyAlarms(int baseId) async {
     for (int i = 1; i <= 31; i++) {
-      await _notificationsPlugin.cancel(id: (baseId * 100) + i);
+      final id = (baseId * 100) + i;
+      await _notificationsPlugin.cancel(id: id);
+      await _notificationsPlugin.cancel(id: _missedNotificationId(id));
     }
   }
 
@@ -429,11 +581,36 @@ class NotificationService {
 
       final decoded = jsonDecode(cachedJson);
       if (decoded is List<dynamic> && decoded.isNotEmpty) {
-        await scheduleMonthlyPrayerAlarms(1, 'Fajr', decoded);
-        await scheduleMonthlyPrayerAlarms(3, 'Dhuhr', decoded);
-        await scheduleMonthlyPrayerAlarms(4, 'Asr', decoded);
-        await scheduleMonthlyPrayerAlarms(5, 'Maghrib', decoded);
-        await scheduleMonthlyPrayerAlarms(6, 'Isha', decoded);
+        await scheduleMonthlyPrayerAlarms(
+          1,
+          'Fajr',
+          decoded,
+          clearExisting: false,
+        );
+        await scheduleMonthlyPrayerAlarms(
+          3,
+          'Dhuhr',
+          decoded,
+          clearExisting: false,
+        );
+        await scheduleMonthlyPrayerAlarms(
+          4,
+          'Asr',
+          decoded,
+          clearExisting: false,
+        );
+        await scheduleMonthlyPrayerAlarms(
+          5,
+          'Maghrib',
+          decoded,
+          clearExisting: false,
+        );
+        await scheduleMonthlyPrayerAlarms(
+          6,
+          'Isha',
+          decoded,
+          clearExisting: false,
+        );
         await scheduleDailyVerseNotifications(decoded);
       }
     } catch (e) {
@@ -527,10 +704,13 @@ class NotificationService {
           scheduledTime.minute,
         );
 
-        const details = AndroidNotificationDetails(
+        final details = AndroidNotificationDetails(
           'daily_verse_channel_v2',
           'Daily Quran Verse',
           channelDescription: 'Daily Quran ayah reflection reminder',
+          icon: '@drawable/ic_notification',
+          largeIcon: const DrawableResourceAndroidBitmap('@mipmap/ic_launcher'),
+          color: const Color(0xFF00B060),
           importance: Importance.high,
           priority: Priority.high,
           visibility: NotificationVisibility.public,
@@ -542,7 +722,7 @@ class NotificationService {
             title: 'Daily Verse • ${verse.reference}',
             body: verse.translation,
             scheduledDate: tzScheduled,
-            notificationDetails: const NotificationDetails(android: details),
+            notificationDetails: NotificationDetails(android: details),
             payload: 'daily_verse|${verse.reference}',
             androidScheduleMode: AndroidScheduleMode.alarmClock,
           );
@@ -552,7 +732,7 @@ class NotificationService {
             title: 'Daily Verse • ${verse.reference}',
             body: verse.translation,
             scheduledDate: tzScheduled,
-            notificationDetails: const NotificationDetails(android: details),
+            notificationDetails: NotificationDetails(android: details),
             payload: 'daily_verse|${verse.reference}',
             androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
           );
@@ -570,6 +750,7 @@ class NotificationService {
     final details = _buildAdhanNotificationDetails(isFullScreen: isFullScreen);
 
     await _notificationsPlugin.cancel(id: 9999);
+    await _notificationsPlugin.cancel(id: _missedNotificationId(9999));
 
     final testTime = DateTime.now().add(const Duration(seconds: 10));
     final formatted12 = DateFormat('h:mm a').format(testTime);
@@ -597,6 +778,19 @@ class NotificationService {
       );
     }
 
+    try {
+      await _notificationsPlugin.zonedSchedule(
+        id: _missedNotificationId(9999),
+        title: 'Missed Prayer • Test Prayer',
+        body:
+            'You missed Test Prayer Adhan ($formatted12). Swipe to clear when noted.',
+        scheduledDate: tzTestTime.add(_missedPrayerGrace),
+        notificationDetails: _buildMissedPrayerNotificationDetails(),
+        payload: 'missed_prayer|Test Prayer|$formatted12',
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      );
+    } catch (_) {}
+
     await _recordScheduledAlarm(
       id: 9999,
       prayerName: 'Test Prayer',
@@ -614,10 +808,13 @@ class NotificationService {
       tz.local,
     );
 
-    const details = AndroidNotificationDetails(
+    final details = AndroidNotificationDetails(
       'daily_verse_channel_v2',
       'Daily Quran Verse',
       channelDescription: 'Daily Quran ayah reflection reminder',
+      icon: '@drawable/ic_notification',
+      largeIcon: const DrawableResourceAndroidBitmap('@mipmap/ic_launcher'),
+      color: const Color(0xFF00B060),
       importance: Importance.high,
       priority: Priority.high,
       visibility: NotificationVisibility.public,
@@ -629,7 +826,7 @@ class NotificationService {
         title: 'Daily Verse • ${verse.reference}',
         body: verse.translation,
         scheduledDate: tzTestTime,
-        notificationDetails: const NotificationDetails(android: details),
+        notificationDetails: NotificationDetails(android: details),
         payload: 'daily_verse|${verse.reference}',
         androidScheduleMode: AndroidScheduleMode.alarmClock,
       );
@@ -639,7 +836,7 @@ class NotificationService {
         title: 'Daily Verse • ${verse.reference}',
         body: verse.translation,
         scheduledDate: tzTestTime,
-        notificationDetails: const NotificationDetails(android: details),
+        notificationDetails: NotificationDetails(android: details),
         payload: 'daily_verse|${verse.reference}',
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
       );

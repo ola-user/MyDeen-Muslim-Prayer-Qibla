@@ -516,24 +516,31 @@ class GlobalAudioService extends ChangeNotifier {
     final verses = await fetchVersesForSurah(surah.number);
     currentVerses = verses;
 
-    final sources = await _buildQuranAudioSources(surah, verses);
+    try {
+      final sources = await _buildQuranAudioSources(surah, verses);
 
-    await player.stop();
-    await player.setAudioSource(
-      ConcatenatingAudioSource(children: sources),
-      initialIndex: 0,
-      initialPosition: Duration.zero,
-    );
-    await player.setSpeed(playbackSpeed);
-    await _applyRepeatMode();
+      await player.stop();
+      await player.setAudioSource(
+        ConcatenatingAudioSource(children: sources),
+        initialIndex: 0,
+        initialPosition: Duration.zero,
+      );
+      await player.setSpeed(playbackSpeed);
+      await _applyRepeatMode();
 
-    isReady = true;
-    isLoading = false;
-    notifyListeners();
+      isReady = true;
+      isLoading = false;
+      notifyListeners();
 
-    if (autoPlay) {
-      await player.play();
-      await _saveLastPlayed(surah.englishName, surah.number, 1);
+      if (autoPlay) {
+        await player.play();
+        await _saveLastPlayed(surah.englishName, surah.number, 1);
+      }
+    } catch (e) {
+      debugPrint('Offline/stream audio setup skipped: $e');
+      isReady = false;
+      isLoading = false;
+      notifyListeners();
     }
 
     return verses;
@@ -569,20 +576,26 @@ class GlobalAudioService extends ChangeNotifier {
     currentVerseIndex = safeIndex;
     notifyListeners();
 
-    final sources = await _buildQuranAudioSources(surah, verses);
+    try {
+      final sources = await _buildQuranAudioSources(surah, verses);
 
-    await player.stop();
-    await player.setAudioSource(
-      ConcatenatingAudioSource(children: sources),
-      initialIndex: _trackIndexForVerse(safeIndex),
-      initialPosition: Duration.zero,
-    );
-    await player.setSpeed(playbackSpeed);
-    await _applyRepeatMode();
+      await player.stop();
+      await player.setAudioSource(
+        ConcatenatingAudioSource(children: sources),
+        initialIndex: _trackIndexForVerse(safeIndex),
+        initialPosition: Duration.zero,
+      );
+      await player.setSpeed(playbackSpeed);
+      await _applyRepeatMode();
 
-    isReady = true;
-    isLoading = false;
-    notifyListeners();
+      isReady = true;
+    } catch (e) {
+      debugPrint('Offline/stream audio prepare skipped: $e');
+      isReady = false;
+    } finally {
+      isLoading = false;
+      notifyListeners();
+    }
   }
 
   Future<void> playSurahFromVerse(

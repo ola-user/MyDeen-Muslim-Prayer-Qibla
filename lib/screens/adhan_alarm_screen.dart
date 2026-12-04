@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show StreamSubscription, Timer, unawaited;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -26,8 +26,13 @@ class AdhanAlarmScreen extends StatefulWidget {
 
 class _AdhanAlarmScreenState extends State<AdhanAlarmScreen>
     with SingleTickerProviderStateMixin {
+  static String? _cachedAssetPath;
+  static const Duration _internalAutoCollapseDuration = Duration(seconds: 90);
   late final AnimationController _pulseController;
   final AudioPlayer _adhanPlayer = AudioPlayer();
+  Timer? _internalTimeoutTimer;
+  StreamSubscription<PlayerState>? _playerStateSub;
+  bool _isCollapsing = false;
 
   @override
   void initState() {
@@ -36,30 +41,57 @@ class _AdhanAlarmScreenState extends State<AdhanAlarmScreen>
       vsync: this,
       duration: const Duration(seconds: 2),
     )..repeat(reverse: true);
+    NotificationService.dismissedAlarmIdNotifier.addListener(
+      _onExternalDismiss,
+    );
+    _internalTimeoutTimer = Timer(
+      _internalAutoCollapseDuration,
+      _autoCollapseAsMissed,
+    );
     unawaited(_startAdhanPlayback());
   }
 
-  Future<void> _startAdhanPlayback() async {
-    if (widget.alarmId != null) {
-      await NotificationService.stopAdhan(widget.alarmId!);
+  void _onExternalDismiss() {
+    final dismissedId = NotificationService.dismissedAlarmIdNotifier.value;
+    if (dismissedId != null &&
+        (widget.alarmId == null || dismissedId == widget.alarmId)) {
+      unawaited(_adhanPlayer.stop());
+      if (mounted && Navigator.canPop(context)) {
+        Navigator.pop(context);
+      }
     }
-    try {
-      String assetPath = 'assets/audio/adhan.mp3';
-      try {
-        final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
-        for (final path in manifest.listAssets()) {
-          final lower = path.toLowerCase();
-          if (path.startsWith('assets/audio/') &&
-              (lower.contains('adhan') || lower.contains('azan'))) {
-            assetPath = path;
-            break;
-          }
-        }
-      } catch (_) {}
+  }
 
-      await _adhanPlayer.setAsset(assetPath);
+  Future<void> _startAdhanPlayback() async {
+    try {
+      final primaryPath = _cachedAssetPath ?? 'assets/audio/adhan.mp3';
+      try {
+        await _adhanPlayer.setAsset(primaryPath);
+        _cachedAssetPath = primaryPath;
+      } catch (_) {
+        final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+        final resolved = manifest.listAssets().firstWhere((path) {
+          final lower = path.toLowerCase();
+          return path.startsWith('assets/audio/') &&
+              (lower.contains('adhan') || lower.contains('azan'));
+        }, orElse: () => primaryPath);
+        await _adhanPlayer.setAsset(resolved);
+        _cachedAssetPath = resolved;
+      }
+
+      _playerStateSub?.cancel();
+      _playerStateSub = _adhanPlayer.playerStateStream.listen((state) {
+        if (state.processingState == ProcessingState.completed) {
+          _autoCollapseAsMissed();
+        }
+      });
+
       await _adhanPlayer.setVolume(1.0);
-      await _adhanPlayer.play();
+      unawaited(_adhanPlayer.play());
+
+      if (widget.alarmId != null) {
+        unawaited(NotificationService.silenceBannerOnly(widget.alarmId!));
+      }
     } catch (e) {
       debugPrint('AdhanAlarmScreen audio error: $e');
     }
@@ -67,20 +99,56 @@ class _AdhanAlarmScreenState extends State<AdhanAlarmScreen>
 
   @override
   void dispose() {
+    _internalTimeoutTimer?.cancel();
+    _playerStateSub?.cancel();
+    NotificationService.dismissedAlarmIdNotifier.removeListener(
+      _onExternalDismiss,
+    );
     _pulseController.dispose();
     unawaited(_adhanPlayer.dispose());
     super.dispose();
   }
 
+  void _autoCollapseAsMissed() {
+    if (_isCollapsing) return;
+    _isCollapsing = true;
+    _internalTimeoutTimer?.cancel();
+    unawaited(_adhanPlayer.stop());
+    unawaited(
+      NotificationService.onAlarmMissedAndCollapsed(
+        prayerName: widget.prayerName,
+        prayerTime: widget.prayerTime,
+        alarmId: widget.alarmId,
+      ),
+    );
+    widget.onStopAdhan?.call();
+    final wasLockedOrBackground =
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
+    if (mounted && Navigator.canPop(context)) {
+      Navigator.pop(context);
+    }
+    if (wasLockedOrBackground) {
+      unawaited(SystemNavigator.pop());
+    }
+  }
+
   void _dismissAlarm() {
+    if (_isCollapsing) return;
+    _isCollapsing = true;
+    _internalTimeoutTimer?.cancel();
     HapticFeedback.mediumImpact();
     unawaited(_adhanPlayer.stop());
     if (widget.alarmId != null) {
       unawaited(NotificationService.stopAdhan(widget.alarmId!));
     }
     widget.onStopAdhan?.call();
-    if (Navigator.canPop(context)) {
+    final wasLockedOrBackground =
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
+    if (mounted && Navigator.canPop(context)) {
       Navigator.pop(context);
+    }
+    if (wasLockedOrBackground) {
+      unawaited(SystemNavigator.pop());
     }
   }
 

@@ -44,6 +44,7 @@ class _SurahDetailScreenState extends State<SurahDetailScreen> {
   int? _highlightedLastPlayedIndex;
   bool _isMushafMode = false;
   bool _isLoadingVerses = true;
+  String? _loadError;
   bool _isProgrammaticSwipe = false;
   bool _isCurrentSurahDownloaded = false;
   int? _pendingInitialVerse;
@@ -93,7 +94,19 @@ class _SurahDetailScreenState extends State<SurahDetailScreen> {
     }
     _surahs = _audio.allSurahs;
 
-    final verses = await _audio.fetchVersesForSurah(widget.surah.number);
+    List<dynamic> verses = [];
+    try {
+      verses = await _audio.fetchVersesForSurah(widget.surah.number);
+      _loadError = null;
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingVerses = false;
+        _loadError = 'Connect to the internet once to read or download this Surah offline.';
+      });
+      return;
+    }
+
     _pageVerses[widget.surah.number] = verses;
     _syncJuzHizbFromVerses(verses, _pendingInitialVerse ?? 1);
 
@@ -364,9 +377,19 @@ class _SurahDetailScreenState extends State<SurahDetailScreen> {
     if (!_pageVerses.containsKey(targetSurah.number)) {
       setState(() {
         _isLoadingVerses = true;
+        _loadError = null;
       });
-      final verses = await _audio.fetchVersesForSurah(targetSurah.number);
-      _pageVerses[targetSurah.number] = verses;
+      try {
+        final verses = await _audio.fetchVersesForSurah(targetSurah.number);
+        _pageVerses[targetSurah.number] = verses;
+      } catch (_) {
+        if (!mounted) return;
+        setState(() {
+          _isLoadingVerses = false;
+          _loadError = 'Connect to the internet once to read or download this Surah offline.';
+        });
+        return;
+      }
     }
 
     final loadedVerses = _pageVerses[targetSurah.number] ?? [];
@@ -728,6 +751,47 @@ class _SurahDetailScreenState extends State<SurahDetailScreen> {
               itemBuilder: (context, pageIndex) {
                 final pageSurah = _getSurahByNumber(pageIndex + 1);
                 final verses = _pageVerses[pageSurah.number] ?? [];
+                if (_loadError != null && verses.isEmpty) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.wifi_off_rounded,
+                            color: Colors.white54,
+                            size: 40,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            _loadError!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 15,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF00B060),
+                              foregroundColor: Colors.white,
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                _isLoadingVerses = true;
+                                _loadError = null;
+                              });
+                              _onSurahSwiped(pageIndex);
+                            },
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }
                 if ((_isLoadingVerses && verses.isEmpty) || verses.isEmpty) {
                   return const Center(
                     child: CircularProgressIndicator(color: Colors.green),
@@ -1326,9 +1390,29 @@ class _SurahDetailScreenState extends State<SurahDetailScreen> {
                   ),
                   const SizedBox(width: 16),
                   GestureDetector(
-                    onTap: (!_audio.isReady || _audio.isLoading)
+                    onTap: _audio.isLoading
                         ? null
                         : () async {
+                            if (!_audio.isReady) {
+                              final currentSurah = _getSurahByNumber(
+                                _activePageIndex + 1,
+                              );
+                              await _audio.loadSurah(
+                                currentSurah,
+                                autoPlay: true,
+                              );
+                              if (!_audio.isReady && mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Connect to the internet to stream audio, or download this Surah while online.',
+                                    ),
+                                    duration: Duration(seconds: 2),
+                                  ),
+                                );
+                              }
+                              return;
+                            }
                             if (_audio.isPlaying) {
                               await _audio.player.pause();
                             } else {
@@ -1341,7 +1425,7 @@ class _SurahDetailScreenState extends State<SurahDetailScreen> {
                         color: Colors.green,
                         shape: BoxShape.circle,
                       ),
-                      child: (!_audio.isReady || _audio.isLoading)
+                      child: _audio.isLoading
                           ? const SizedBox(
                               width: 36,
                               height: 36,

@@ -234,14 +234,16 @@ class _QuranScreenState extends State<QuranScreen> {
 
     setState(() {
       _isSearchingVerses = true;
-    });
+    }); 
 
     _searchDebounce = Timer(const Duration(milliseconds: 450), () async {
       try {
         final results = await apiService.searchVerses(trimmed);
         if (!mounted || _searchQuery != trimmed) return;
         setState(() {
-          _verseMatches = results;
+          _verseMatches = results
+              .map((result) => Map<String, dynamic>.from(result as Map))
+              .toList();
           _isSearchingVerses = false;
         });
       } catch (_) {
@@ -807,12 +809,15 @@ class _QuranScreenState extends State<QuranScreen> {
       ),
       title: Row(
         children: [
-          Text(
-            surah.englishName,
-            style: const TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.bold,
-              fontSize: 16,
+          Flexible(
+            child: Text(
+              surah.englishName,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+                fontSize: 16,
+              ),
             ),
           ),
           const SizedBox(width: 8),
